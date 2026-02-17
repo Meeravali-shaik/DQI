@@ -14,6 +14,7 @@ import os
 
 from src.profiler import DatasetProfiler
 from src.meta_learning import MetaLearningModel
+from src.meta_features_advanced import extract_advanced_meta_features
 
 # Suppress warnings for cleaner output
 warnings.filterwarnings('ignore')
@@ -67,13 +68,17 @@ def process_dataset(task_id):
             dataset_format='dataframe'
         )
         
-        # 1. Profile Data (Meta-Features)
+        # 1. Profile Data (Basic Meta-Features)
         # Create full dataframe for profiler to mimic user upload
         df_full = X.copy()
         df_full[target_name] = y
         
         profiler = DatasetProfiler(df_full)
         metrics = profiler.get_profile(target_column=target_name)
+        
+        # 1.5 Extract Advanced Meta-Features
+        advanced_metrics = extract_advanced_meta_features(df_full, target_name)
+        metrics.update(advanced_metrics)
         
         # 2. Train Baseline Model (Get Ground Truth Accuracy)
         # Identify types
@@ -125,8 +130,6 @@ def main():
 
     # Convert to DataFrame
     meta_df = pd.DataFrame(results)
-    print("\nCollected Meta-Dataset:")
-    print(meta_df[['dataset_name', 'actual_accuracy', 'missing_ratio', 'imbalance_score', 'samples_to_features']].head())
     
     # Save meta-data for future reference
     os.makedirs('data', exist_ok=True)
@@ -137,8 +140,11 @@ def main():
     print("Training the Meta-Learning Model...")
     
     # Prepare X (meta-features) and y (performance)
-    # Ensure column order matches MetaLearningModel.predict_performance expectations
-    feature_cols = ['missing_ratio', 'imbalance_score', 'avg_correlation', 'avg_skewness', 'duplicate_ratio', 'samples_to_features']
+    # Automatically select all columns that are not metadata about the dataset itself
+    exclude_cols = ['dataset_name', 'actual_accuracy']
+    feature_cols = [c for c in meta_df.columns if c not in exclude_cols]
+    
+    print(f"Using {len(feature_cols)} meta-features: {feature_cols}")
     
     # Fill NAs in meta features (e.g. correlation might be NaN if no numeric cols) with 0
     X_meta = meta_df[feature_cols].fillna(0)

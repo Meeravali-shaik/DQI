@@ -7,6 +7,7 @@ from src.profiler import DatasetProfiler
 from src.dqi import DQICalculator
 from src.meta_learning import MetaLearningModel
 from src.recommender import Recommender
+from src.meta_features_advanced import extract_advanced_meta_features
 
 st.set_page_config(page_title="DQI Framework", layout="wide")
 
@@ -26,13 +27,23 @@ if uploaded_file is not None:
         st.stop()
 
     # Target Column Selection (Optional)
-    target_col = st.sidebar.selectbox("Select Target Column (for Imbalance Check)", ["Auto-Detect"] + list(df.columns))
+    target_col = st.sidebar.selectbox("Select Target Column (for Imbalance & Meta-Features)", ["Auto-Detect"] + list(df.columns))
     target = None if target_col == "Auto-Detect" else target_col
+    
+    # Auto-detect target if needed for advanced features
+    if target is None:
+         # Simple heuristic: last column
+         target = df.columns[-1]
 
     # Initialize Modules
-    with st.spinner("Analyzing Dataset..."):
+    with st.spinner("Analyzing Dataset (including advanced meta-features)..."):
         profiler = DatasetProfiler(df)
         metrics = profiler.get_profile(target_column=target)
+        
+        # Advanced Meta-Features
+        if target in df.columns:
+            adv_metrics = extract_advanced_meta_features(df, target)
+            metrics.update(adv_metrics)
         
         dqi_calc = DQICalculator()
         dqi_score = dqi_calc.calculate_score(metrics)
@@ -60,20 +71,48 @@ if uploaded_file is not None:
     with left_col:
         st.subheader("📊 Dataset Profile")
         
-        # Display Metrics Dictionary as a simple dataframe
-        display_metrics = {
-            "Missing Ratio": f"{metrics['missing_ratio']:.2%}",
-            "Imbalance Score (0-1)": f"{metrics['imbalance_score']:.2f}",
-            "Avg Correlation": f"{metrics['avg_correlation']:.2f}",
-            "Avg Skewness": f"{metrics['avg_skewness']:.2f}",
-            "Duplicate Ratio": f"{metrics['duplicate_ratio']:.2%}",
-            "Samples/Feature": f"{metrics['samples_to_features']:.2f}"
-        }
-        st.json(display_metrics)
+        # Categorized Metrics
+        tab1, tab2, tab3 = st.tabs(["Core Metrics", "Information Theory", "Landmarkers"])
         
+        with tab1:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.write("**Data Quality**")
+                st.write(f"- Missing Ratio: {metrics['missing_ratio']:.2%}")
+                st.write(f"- Duplicate Ratio: {metrics['duplicate_ratio']:.2%}")
+                st.write(f"- Imbalance Ratio: {metrics.get('imbalance_ratio', 0):.2f}")
+            with c2:
+                st.write("**Structural**")
+                st.write(f"- Samples/Feature: {metrics['samples_to_features']:.2f}")
+                st.write(f"- % Categorical: {metrics.get('pctCategorical', 0):.1%}")
+                st.write(f"- Avg Correlation: {metrics['avg_correlation']:.2f}")
+
+        with tab2:
+            st.write("**Symbolic Complexity**")
+            st.write(f"- Class Entropy: {metrics.get('class_entropy', 0):.3f} bits")
+            st.write(f"- Mean Feature Entropy: {metrics.get('mean_feature_entropy', 0):.3f}")
+            st.write(f"- Max Mutual Info: {metrics.get('mutual_information_max', 0):.3f}")
+            st.info("High mutual info indicates strong signal between features and target.")
+
+        with tab3:
+            st.write("**Landmarker Probe Accuracy (5-fold CV)**")
+            lc1, lc2 = st.columns(2)
+            lc1.write(f"- Logistic Regression: {metrics.get('landmarker_lr', 0):.1%}")
+            lc1.write(f"- Gaussian NB: {metrics.get('landmarker_gnb', 0):.1%}")
+            lc2.write(f"- 1-Nearest Neighbor: {metrics.get('landmarker_1nn', 0):.1%}")
+            lc2.write(f"- Decision Stump: {metrics.get('landmarker_dt1', 0):.1%}")
+
         st.subheader("💡 Recommendations")
         for rec in recommendations:
             st.markdown(rec)
+        
+        # New: Explainability section
+        if hasattr(meta_model, 'feature_names') and meta_model.is_trained:
+            with st.expander("🔍 Why this prediction? (Meta-Model Feature Importance)"):
+                st.write("These features had the most impact on determining the predicted accuracy:")
+                importances = meta_model.model.feature_importances_
+                feat_importances = pd.Series(importances, index=meta_model.feature_names)
+                st.bar_chart(feat_importances.sort_values(ascending=False).head(10))
 
     with right_col:
         st.subheader("Visualizations")

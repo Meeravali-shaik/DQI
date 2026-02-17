@@ -13,6 +13,7 @@ class MetaLearningModel:
         if os.path.exists(self.model_path):
             self.load_model()
         else:
+            self.feature_names = ['missing_ratio', 'imbalance_score', 'avg_correlation', 'avg_skewness', 'duplicate_ratio', 'samples_to_features']
             # Initialize a new model
             self.model = RandomForestRegressor(n_estimators=100, random_state=42)
             # Create dummy training data if model doesn't exist so we can predict immediately for demo
@@ -51,39 +52,83 @@ class MetaLearningModel:
     def train(self, X_meta, y_performance):
         """
         Train the model with real meta-dataset.
-        X_meta: DataFrame or array of meta-features
-        y_performance: Array of performance metrics (e.g. Accuracy)
+        X_meta: DataFrame of meta-features
+        y_performance: Series or array of performance metrics
         """
+        self.feature_names = list(X_meta.columns)
         self.model.fit(X_meta, y_performance)
         self.is_trained = True
+        
+        # Print feature importance
+        importances = self.model.feature_importances_
+        indices = np.argsort(importances)[::-1]
+        print("\nFeature Ranking:")
+        for f in range(min(10, X_meta.shape[1])):
+            print(f"{f + 1}. {self.feature_names[indices[f]]}: {importances[indices[f]]:.4f}")
+            
         self.save_model()
 
-    def predict_performance(self, metrics):
+    def predict_performance(self, metrics_dict):
         """
-        Predicts expected accuracy based on single dataset metrics.
-        metrics: dict from profiler
+        Predicts expected accuracy based on dataset metrics.
+        metrics_dict: dictionary containing all meta-features
         """
-        # Feature vector must match training order
-        features = [
-            metrics.get('missing_ratio', 0),
-            metrics.get('imbalance_score', 0),
-            metrics.get('avg_correlation', 0),
-            metrics.get('avg_skewness', 0),
-            metrics.get('duplicate_ratio', 0),
-            metrics.get('samples_to_features', 0)
-        ]
-        
-        features_array = np.array(features).reshape(1, -1)
-        # Handle NaN if any
-        features_array = np.nan_to_num(features_array)
-        
-        prediction = self.model.predict(features_array)[0]
-        return prediction
+        # If model is not trained or feature_names not loaded, can't predict accurately
+        if not hasattr(self, 'feature_names'):
+            # Fallback for dummy model or old version
+            # Map old keys for backward compatibility if possible, or fail
+            # For now, let's try to infer or use fixed list if attributes missing
+            # But ideally, we load feature_names from saved model sidebar. 
+            # We will handle this by saving feature_names with the model object (joblib saves the whole object state)
+            pass
+
+        # Ensure we have a DataFrame with columns matching training data
+        if hasattr(self, 'feature_names'):
+            # Create a 1-row DataFrame
+            input_data = pd.DataFrame([metrics_dict])
+            
+            # Add missing columns with 0
+            for col in self.feature_names:
+                if col not in input_data.columns:
+                    input_data[col] = 0
+            
+            # Reorder columns
+            input_data = input_data[self.feature_names]
+            
+            # Handle NaNs
+            input_data = input_data.fillna(0)
+            
+            prediction = self.model.predict(input_data)[0]
+            return prediction
+        else:
+             # Backward compatibility fallback
+            features = [
+                metrics_dict.get('missing_ratio', 0),
+                metrics_dict.get('imbalance_score', 0),
+                metrics_dict.get('avg_correlation', 0),
+                metrics_dict.get('avg_skewness', 0),
+                metrics_dict.get('duplicate_ratio', 0),
+                metrics_dict.get('samples_to_features', 0)
+            ]
+            features_array = np.array(features).reshape(1, -1)
+            features_array = np.nan_to_num(features_array)
+            return self.model.predict(features_array)[0]
 
     def save_model(self):
         os.makedirs(os.path.dirname(self.model_path), exist_ok=True)
-        joblib.dump(self.model, self.model_path)
+        data = {
+            'model': self.model,
+            'feature_names': getattr(self, 'feature_names', [])
+        }
+        joblib.dump(data, self.model_path)
 
     def load_model(self):
-        self.model = joblib.load(self.model_path)
+        data = joblib.load(self.model_path)
+        if isinstance(data, dict):
+            self.model = data.get('model')
+            self.feature_names = data.get('feature_names', [])
+        else:
+            # Legacy support for when only model was saved
+            self.model = data
+            self.feature_names = ['missing_ratio', 'imbalance_score', 'avg_correlation', 'avg_skewness', 'duplicate_ratio', 'samples_to_features']
         self.is_trained = True
